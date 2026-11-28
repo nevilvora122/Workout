@@ -10,8 +10,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Workout">
-<link rel="apple-touch-icon" href="./apple-touch-icon.png">
-<link rel="icon" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png?v=2">
+<link rel="icon" href="./icon-192.png?v=2">
 <style>
 :root{
   --bg:#0b0c0d;--card:#18191b;--ink:#f2f2f2;--mute:#8c8f93;--line:#27282b;--accent:#cff53e;--accent-ink:#0b0c0d;
@@ -4334,7 +4334,7 @@ function viewSettings(){
     +'<div class="srow"><span class="sic">'+ico('daily')+'</span><span class="grow"><b>Notifications</b><span>Reminders are '+(P.notif.on?'on':'off')+'</span></span><label class="tg"><input type="checkbox" data-act="st-notif"'+(P.notif.on?' checked':'')+'><i></i></label></div>'
     +srow('st-remind',ico('gear'),'Reminder settings','')
     +srow('gb-panel',ico('history'),'Google backup',GB().url?'Connected · automatic daily':'Not set up')
-    +srow('st-export',ico('plan'),'Export your data','','Export')+'</div>'
+    +srow('st-export',ico('plan'),'Export your data','','Export')+srow('st-import',ico('history'),'Import your data','From a backup file (.json)','Import')+(S._hasUndo?srow('st-undo',ico('history'),'Undo last import','Go back to before the import'):'')+'</div>'
     +'<div class="ssec">Danger zone</div><div class="card" style="padding:4px 14px"><button class="srow" data-act="st-reset"><span class="grow"><b style="color:var(--danger)">Reset all data</b><span>Delete all workouts, logs, and photos permanently</span></span></button></div>'
     +'<div class="sub" style="text-align:center;margin:14px 0">Workout Log · '+esc((document.querySelector('meta[name=version]')||{}).content||'v32')+'</div>';
   return h;
@@ -4675,6 +4675,77 @@ function renderRep(){
   openModal('<div class="tehead"><button class="bk" data-act="te-ex" data-i="'+TE.ei+'" aria-label="Back">‹</button><div><b>Replace '+esc(cur.name||'')+'</b><div class="sub">Same muscle first. Sets and reps stay the same.</div></div></div>'
     +list.map(e=>'<button class="pkrow" data-act="tx-repto" data-id="'+e.id+'">'+bodySVG(e.group,44)+'<span class="grow"><b>'+esc(e.name)+'</b><span>'+esc([e.group,e.equip==='DB'?'Dumbbell':e.equip].filter(Boolean).join(' · '))+'</span></span><span class="chev">›</span></button>').join(''));fullSheet();
 }
+/* ---------- Import your data (merge / replace, with undo) ---------- */
+const UNDO_DB='wl-undo';
+function undoDB(){return new Promise((res,rej)=>{const r=indexedDB.open(UNDO_DB,1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+async function undoPut(v){const db=await undoDB();return new Promise((res,rej)=>{const t=db.transaction('k','readwrite');t.objectStore('k').put(v,'last');t.oncomplete=()=>res();t.onerror=()=>rej(t.error)})}
+async function undoGet(){const db=await undoDB();return new Promise(res=>{const t=db.transaction('k','readonly'),q=t.objectStore('k').get('last');q.onsuccess=()=>res(q.result||null);q.onerror=()=>res(null)})}
+async function undoDel(){const db=await undoDB();return new Promise(res=>{const t=db.transaction('k','readwrite');t.objectStore('k').delete('last');t.oncomplete=()=>res()})}
+function impParse(txt){
+  let d;try{d=JSON.parse(txt)}catch(e){throw new Error('This file isn’t valid JSON')}
+  if(d&&d.data&&d.data.cfg)d=d.data;
+  if(Array.isArray(d))d={cfg:null,sessions:d};
+  if(!d||(!d.cfg&&!Array.isArray(d.sessions)))throw new Error('This doesn’t look like a Workout Log backup');
+  return {cfg:d.cfg||null,sessions:Array.isArray(d.sessions)?d.sessions.filter(s=>s&&s.date):[]};
+}
+function impSummary(d){
+  const ss=d.sessions,runs=ss.filter(s=>s.type==='run').length,ds=ss.map(s=>s.date).sort(),c=d.cfg||{};
+  const have={};S.sessions.forEach(s=>have[s.id]=1);const fresh=ss.filter(s=>!have[s.id]).length;
+  return {lifts:ss.length-runs,runs:runs,from:ds[0],to:ds[ds.length-1],tpls:(c.templates||[]).filter(t=>t.type!=='run'&&(t.items||[]).length).length,photos:(c.photos||[]).length,weights:(c.weights||[]).length,sleep:Object.keys(((c.hard||{}).sleep)||{}).length,fresh:fresh};
+}
+function impMerge(d){
+  const cfg=JSON.parse(JSON.stringify(S.cfg)),c=d.cfg||{},sessions=S.sessions.slice(),have={};
+  sessions.forEach(s=>have[s.id]=1);d.sessions.forEach(s=>{if(!have[s.id]){sessions.push(s);have[s.id]=1}});
+  const byId=(a,b)=>{const ids={};(a||[]).forEach(x=>ids[x.id]=1);return (a||[]).concat((b||[]).filter(x=>x&&x.id&&!ids[x.id]))};
+  cfg.exercises=byId(cfg.exercises,c.exercises);cfg.templates=byId(cfg.templates,c.templates);
+  const wd={};(cfg.weights||[]).forEach(w=>wd[w.d]=1);cfg.weights=(cfg.weights||[]).concat((c.weights||[]).filter(w=>!wd[w.d]));
+  const pd={};(cfg.photos||[]).forEach(p=>pd[p.src]=1);cfg.photos=(cfg.photos||[]).concat((c.photos||[]).filter(p=>!pd[p.src])).slice(-24);
+  if(c.hard&&c.hard.sleep){cfg.hard=cfg.hard||{};cfg.hard.sleep=Object.assign({},c.hard.sleep,cfg.hard.sleep||{})}
+  cfg.coachMem=(cfg.coachMem||[]).concat((c.coachMem||[]).filter(m=>(cfg.coachMem||[]).indexOf(m)<0));
+  ['wplan','report','prefs'].forEach(k=>{if(!cfg[k]&&c[k])cfg[k]=c[k]});
+  if(!(cfg.myW||[]).length&&c.myW)cfg.myW=c.myW;
+  cfg.body=cfg.body||{};Object.keys(c.body||{}).forEach(k=>{if(!cfg.body[k]&&c.body[k])cfg.body[k]=c.body[k]});
+  ['maxHR','restHR'].forEach(k=>{if(!cfg[k]&&c[k])cfg[k]=c[k]});
+  return {cfg:cfg,sessions:sessions};
+}
+function impWrite(cfg,sessions){
+  try{localStorage.removeItem('wl_mirror');localStorage.setItem('wl_cfg',JSON.stringify(cfg));localStorage.setItem('wl_sessions',JSON.stringify(sessions));return true}
+  catch(e){return false}
+}
+async function impApply(mode){
+  const d=S._imp;if(!d)return;
+  const before={cfg:S.cfg,sessions:S.sessions,t:Date.now()};
+  try{await undoPut(before)}catch(e){toast('Couldn’t save a safety copy. Export your data first, then try again.');return}
+  const nx=mode==='replace'?{cfg:d.cfg?Object.assign({},d.cfg):S.cfg,sessions:d.sessions}:impMerge(d);
+  if(!impWrite(nx.cfg,nx.sessions)){impWrite(before.cfg,before.sessions);toast('Not enough space on the phone for this file. Nothing was changed.');return}
+  lsSet('wl_impmsg',mode==='replace'?'Data replaced from your file':'Imported. New items were added');location.reload();
+}
+function openImportFile(){
+  const i=document.createElement('input');i.type='file';i.accept='application/json,.json,text/plain';
+  i.onchange=()=>{const f=i.files&&i.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{
+    try{S._imp=impParse(String(rd.result))}catch(e){toast(e.message);return}
+    const m=impSummary(S._imp),fd=x=>x?fmtDate(x,{day:'numeric',month:'short',year:'numeric'}):'';
+    openModal('<h2>Import your data</h2><div class="sub" style="margin-bottom:10px">'+esc(f.name)+'</div><div class="card">'
+      +'<div class="row between" style="padding:4px 0"><span>Workouts</span><b>'+m.lifts+'</b></div><div class="row between" style="padding:4px 0"><span>Runs</span><b>'+m.runs+'</b></div>'
+      +(m.from?'<div class="row between" style="padding:4px 0"><span>Dates</span><b>'+esc(fd(m.from))+' – '+esc(fd(m.to))+'</b></div>':'')
+      +'<div class="row between" style="padding:4px 0"><span>Saved workouts</span><b>'+m.tpls+'</b></div><div class="row between" style="padding:4px 0"><span>Weigh-ins · sleep · photos</span><b>'+m.weights+' · '+m.sleep+' · '+m.photos+'</b></div>'
+      +'<div class="sub" style="margin-top:6px">'+m.fresh+' session'+(m.fresh===1?' is':'s are')+' not in the app yet.</div></div>'
+      +'<button class="lime" data-act="imp-merge">Merge (recommended)</button><div class="sub" style="margin:-4px 4px 12px">Adds what’s missing. Nothing you have now is removed.</div>'
+      +(S._imp.cfg?'<button class="btn block" style="color:var(--danger)" data-act="imp-replace">Replace everything</button><div class="sub" style="margin:6px 4px 12px">The app becomes exactly this file.</div>':'')
+      +'<div class="sub">A safety copy of your current data is saved first, so you can undo this in Settings.</div><button class="btn block" style="margin-top:10px" data-act="close">Cancel</button>');
+  };rd.readAsText(f)};i.click();
+}
+document.addEventListener('click',ev=>{
+  const a=ev.target.closest('[data-act]');if(!a)return;
+  switch(a.dataset.act){
+    case 'st-import':openImportFile();break;
+    case 'imp-merge':impApply('merge');break;
+    case 'imp-replace':confirmModal('Replace all data in the app with this file? A safety copy is kept so you can undo.','Replace',()=>impApply('replace'));break;
+    case 'st-undo':undoGet().then(u=>{if(!u){toast('No import to undo');return}confirmModal('Undo the last import? The app goes back to how it was on '+new Date(u.t).toLocaleString()+'.','Undo',()=>{if(impWrite(u.cfg,u.sessions)){undoDel().then(()=>{lsSet('wl_impmsg','Import undone');location.reload()})}else toast('Not enough space to undo')})});break;
+  }
+});
+setTimeout(()=>{const m=lsGet('wl_impmsg');if(m){localStorage.removeItem('wl_impmsg');toast(m)}},900);
+undoGet().then(u=>{S._hasUndo=!!u}).catch(()=>{});
 /* ---------- events ---------- */
 document.addEventListener('click',e=>{
   const a=e.target.closest('[data-act]');
